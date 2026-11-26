@@ -72,6 +72,9 @@ libfido2
 libusb-compat
 linux
 linux-headers
+# The live medium boots linux-lts (build.sh, _maze_sb_sign_esp): listed here so
+# the ISO never depends on maze-meta to carry the kernel it boots.
+linux-lts
 # LTS headers too, so DKMS builds broadcom-wl for the recovery kernel (linux-lts,
 # from maze-meta) as well. maze-meta no longer pulls them in; the installer
 # removes both header packages again on machines without Broadcom wireless.
@@ -177,12 +180,12 @@ kfind
 kwalletmanager
 # gnome-keyring — the system's Secret Service (org.freedesktop.secrets), i.e. the
 # API every libsecret client stores logins through: VS Code,
-# Electron/Chromium apps, and proton-vpn-gtk-app itself.
+# Electron/Chromium apps, and Proton VPN when the user picks it in the installer.
 #
-# It was ALREADY on the ISO, but only as a transitive dependency
-# (proton-vpn-gtk-app -> python-proton-keyring-linux -> gnome-keyring). Listing it
-# explicitly means dropping or re-working Proton VPN can never silently take the
-# whole system's keyring with it.
+# It first arrived only as a transitive dependency of proton-vpn-gtk-app, which
+# is no longer on the ISO (Proton / Mullvad VPN are an installer option now,
+# installed from [extra]). Listed explicitly so the keyring never depends on
+# which VPN, if any, is installed.
 #
 # Arch's stock /etc/pam.d/sddm and sddm-autologin already carry
 # `-auth/-session optional pam_gnome_keyring.so auto_start`, so the keyring is
@@ -334,7 +337,7 @@ ollama
 # (qemu-guest-agent / virtualbox-guest-utils-nox above) so the live medium
 # itself runs well INSIDE a VM.
 # Desktop apps & utilities
-discord
+# discord: not preinstalled (one `pacman -S discord` away in [extra]).
 # bitwarden: replaced by maze-vault (Bitwarden/Vaultwarden-compatible, via maze-meta)
 btop
 fastfetch
@@ -360,7 +363,6 @@ zram-generator
 # Qt6/PySide6 for the Maze welcome app
 pyside6
 
-proton-vpn-gtk-app
 tesseract-data-eng
 tesseract-data-tur
 wl-clipboard
@@ -373,7 +375,8 @@ wl-clipboard
 # module was ever installed. NVIDIA users get the real driver post-install via
 # maze-gpu-driver (Arch's prebuilt nvidia-open / nvidia-open-lts + utils; DKMS only
 # for non-Arch kernels).
-steam
+# Steam itself is NOT preinstalled (`sudo pacman -S steam`); the 32-bit Vulkan
+# drivers stay so that install picks mesa, not the NVIDIA userspace.
 lib32-vulkan-intel
 lib32-vulkan-radeon
 # 32-bit halves of maze-gaming's GameMode/MangoHud, plus gamescope. They are
@@ -392,8 +395,6 @@ gamescope
 # ClientTransportPlugin line pointing at a missing binary and tor refused to
 # start at all. entropy-shield >= 4.1.3 also guards for it at runtime.
 obfs4proxy
-upscayl-bin
-session-desktop-bin
 joplin-bin
 # paru — the AUR helper. Built from source against the same pacman/libalpm the
 # ISO ships (so no ABI mismatch), instead of being compiled at install time

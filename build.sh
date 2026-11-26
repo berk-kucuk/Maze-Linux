@@ -472,6 +472,11 @@ prepare_secureboot() {
         export MAZE_SB_KEY="${SB_KEYDIR}/Maze.key"
     fi
     export MAZE_SB_CERT="${SB_KEYDIR}/Maze.crt"
+    # Boot menu on the live medium (see _maze_sb_sign_esp). MAZE_BOOT_MENU=0 builds
+    # the previous single-UKI chain with no menu.
+    export MAZE_BOOT_MENU="${MAZE_BOOT_MENU:-1}"
+    export MAZE_BOOT_MENU_TIMEOUT="${MAZE_BOOT_MENU_TIMEOUT:-3}"
+    echo ">> Boot menu: $([[ "${MAZE_BOOT_MENU}" != 0 ]] && echo "on (${MAZE_BOOT_MENU_TIMEOUT}s; MAZE_BOOT_MENU=0 to build without it)" || echo off)"
     export MAZE_SB_CER="${SB_KEYDIR}/Maze.cer"
 
     local anchor='_make_bootmode_uefi.systemd-boot() {'
@@ -566,14 +571,17 @@ _maze_sb_sign_esp() {
         exit 1
     fi
 
-    # Collect kernel + matching initramfs from the pacstrap root. archiso's
-    # _make_boot_on_iso9660 installs the mainline "linux" package, whose files
-    # are named vmlinuz-linux / initramfs-linux.img (NOT vmlinuz-<arch>). We
-    # only embed the regular image; the fallback initramfs is intentionally
-    # left out of the UKI to keep it lean and the cmdline deterministic.
+    # Collect kernel + matching initramfs from the pacstrap root. The live
+    # medium boots linux-lts, not mainline: mainline 7.3.x left NVIDIA-only
+    # desktops (RTX 5060, nouveau) without a picture where earlier ISOs and
+    # 6.18 LTS worked, and an installer medium has to come up on every machine. Both
+    # kernels are on the ISO (linux-lts.preset builds the same archiso image);
+    # the INSTALLED system still gets both and boots mainline by default.
+    # Only the regular image is embedded; the fallback initramfs is left out
+    # of the UKI to keep it lean and the cmdline deterministic.
     local vmlinuz initramfs
-    vmlinuz="${pacstrap_dir}/boot/vmlinuz-linux"
-    initramfs="${pacstrap_dir}/boot/initramfs-linux.img"
+    vmlinuz="${pacstrap_dir}/boot/vmlinuz-linux-lts"
+    initramfs="${pacstrap_dir}/boot/initramfs-linux-lts.img"
     if [[ ! -f "${vmlinuz}" || ! -f "${initramfs}" ]]; then
         printf '%s\n' "Maze Secure Boot ERROR: kernel/initramfs not found under ${pacstrap_dir}/boot" >&2
         exit 1
@@ -617,37 +625,89 @@ _maze_sb_sign_esp() {
     # The installed system's cmdline (70-cmdline-uki) is not affected.
     local cmdline="archisobasedir=${install_dir} archisosearchuuid=${iso_uuid} copytoram=n systemd.tpm2_measured_os=0 quiet splash plymouth.use-simpledrm plymouth.ignore-serial-consoles bgrt_disable logo.nologo lsm=landlock,lockdown,yama,integrity,apparmor,bpf apparmor=1 security=apparmor"
 
-    # Build the UKI. --cmdline=@file would be safer for weird chars, but the
+    # Build the UKI(s). --cmdline=@file would be safer for weird chars, but the
     # archiso cmdline has none; passing it inline is fine and avoids quoting
     # headaches across awk/heredoc/mkarchiso layers. Microcode (if archiso
     # detected it is NOT embedded in the initramfs) is prepended BEFORE the
     # main initramfs — the stub concatenates --initrd= in order and the CPU
     # microcode must come first to take effect during early boot.
-    local ukify_args=(
-        build
-        --linux="${vmlinuz}"
-        --cmdline="${cmdline}"
-        --stub="${stub}"
-        --output="${tmp}/maze-linux.efi"
-    )
-    if (( need_external_ucodes )); then
-        local uc
-        for uc in "${ucodes[@]}"; do
-            [[ -e "${pacstrap_dir}/boot/${uc}" ]] && ukify_args+=(--initrd="${pacstrap_dir}/boot/${uc}")
-        done
+    #   _maze_uki OUT VMLINUZ INITRAMFS OSREL TITLE [JOIN-PROFILE...]
+    # OSREL/TITLE empty = ukify's defaults (the single-UKI layout below).
+    _maze_uki() {
+        local out="$1" vml="$2" ird="$3" osrel="$4" title="$5"; shift 5
+        local args=(build --linux="${vml}" --cmdline="${cmdline}" --stub="${stub}" --output="${out}")
+        [[ -n "${osrel}" ]] && args+=(--os-release="@${osrel}")
+        [[ -n "${title}" ]] && args+=(--profile="TITLE=${title}")
+        if (( need_external_ucodes )); then
+            local uc
+            for uc in "${ucodes[@]}"; do
+                [[ -e "${pacstrap_dir}/boot/${uc}" ]] && args+=(--initrd="${pacstrap_dir}/boot/${uc}")
+            done
+        fi
+        args+=(--initrd="${ird}")
+        local j
+        for j in "$@"; do args+=(--join-profile="${j}"); done
+        ukify "${args[@]}"
+    }
+
+    # Boot menu (MAZE_BOOT_MENU, default 1). shim cannot show a menu, so its
+    # second stage (grubx64.efi) becomes systemd-boot, signed with the Maze key,
+    # and the kernels move to EFI/Linux as signed UKIs:
+    #   01-maze-lts.efi    profile 0 "LTS kernel - recommended"   (default)
+    #                      profile 1 "Safe graphics (nomodeset)"  (same kernel, cmdline + nomodeset)
+    #   02-maze-linux.efi  "Newest kernel - for very new hardware" (mainline)
+    # The menu shows for MAZE_BOOT_MENU_TIMEOUT seconds (default 3) and then boots
+    # the LTS entry by itself. 0 hides it (then a key must be HELD before the boot
+    # loader starts — on many firmwares that window is too short to hit, which is
+    # why the default is a short visible menu). The osrel IMAGE_IDs order the
+    # entries (systemd-boot sorts UKIs by them; without them it lists the newest
+    # kernel first). systemd-boot loads the UKIs through shim (shim_load_image),
+    # so under Secure Boot they are verified against the same MOK as before.
+    # MAZE_BOOT_MENU=0 builds the previous layout: grubx64.efi IS the LTS UKI and
+    # there is no menu — the fallback if a firmware rejects the menu chain.
+    local menu="${MAZE_BOOT_MENU:-1}"
+    if [[ "${menu}" != 0 ]]; then
+        local sdboot="${pacstrap_dir}/usr/lib/systemd/boot/efi/systemd-boot${arch_lc}.efi"
+        [[ -f "${sdboot}" ]] || sdboot="/usr/lib/systemd/boot/efi/systemd-boot${arch_lc}.efi"
+        if [[ ! -f "${sdboot}" ]]; then
+            printf '%s\n' "Maze Secure Boot ERROR: systemd-boot${arch_lc}.efi not found (MAZE_BOOT_MENU=0 builds without the menu)" >&2
+            exit 1
+        fi
+        local main_vml="${pacstrap_dir}/boot/vmlinuz-linux"
+        local main_ird="${pacstrap_dir}/boot/initramfs-linux.img"
+        local pretty="Maze Linux"
+        _msg_info "Maze Secure Boot: building the boot menu (LTS default, safe graphics, newest kernel)"
+        printf 'NAME="%s"\nPRETTY_NAME="%s"\nID=mazelinux\nIMAGE_ID=maze-live-1-lts\n' "${pretty}" "${pretty}" > "${tmp}/osrel-lts"
+        printf 'NAME="%s"\nPRETTY_NAME="%s"\nID=mazelinux\nIMAGE_ID=maze-live-2-linux\n' "${pretty}" "${pretty}" > "${tmp}/osrel-linux"
+        ukify build --profile="TITLE=Safe graphics (nomodeset)" \
+            --cmdline="${cmdline} nomodeset" --output="${tmp}/p-safe.efi"
+        _maze_uki "${tmp}/u-lts.efi" "${vmlinuz}" "${initramfs}" "${tmp}/osrel-lts" \
+            "LTS kernel - recommended" "${tmp}/p-safe.efi"
+        sbsign --key "${MAZE_SB_KEY}" --cert "${MAZE_SB_CERT}" --output "${tmp}/01-maze-lts.efi" "${tmp}/u-lts.efi"
+        local ukis=("${tmp}/01-maze-lts.efi")
+        if [[ -f "${main_vml}" && -f "${main_ird}" ]]; then
+            _maze_uki "${tmp}/u-linux.efi" "${main_vml}" "${main_ird}" "${tmp}/osrel-linux" \
+                "Newest kernel - for very new hardware"
+            sbsign --key "${MAZE_SB_KEY}" --cert "${MAZE_SB_CERT}" --output "${tmp}/02-maze-linux.efi" "${tmp}/u-linux.efi"
+            ukis+=("${tmp}/02-maze-linux.efi")
+        else
+            _msg_warning "Maze Secure Boot: mainline kernel not in the image; the menu has no 'Newest kernel' entry"
+        fi
+        sbsign --key "${MAZE_SB_KEY}" --cert "${MAZE_SB_CERT}" --output "${tmp}/grub${arch_lc}.efi" "${sdboot}"
+        printf 'timeout %s\ndefault 01-maze-lts*\nconsole-mode keep\neditor no\n' \
+            "${MAZE_BOOT_MENU_TIMEOUT:-3}" > "${tmp}/loader.conf"
+    else
+        _maze_uki "${tmp}/maze-linux.efi" "${vmlinuz}" "${initramfs}" "" ""
+        # Sign the UKI with the Maze key and rename to the name shim expects.
+        sbsign --key "${MAZE_SB_KEY}" --cert "${MAZE_SB_CERT}" \
+            --output "${tmp}/grub${arch_lc}.efi" \
+            "${tmp}/maze-linux.efi"
     fi
-    ukify_args+=(--initrd="${initramfs}")
-    ukify "${ukify_args[@]}"
 
-    # Sign the UKI with the Maze key and rename to the name shim expects.
-    sbsign --key "${MAZE_SB_KEY}" --cert "${MAZE_SB_CERT}" \
-        --output "${tmp}/grub${arch_lc}.efi" \
-        "${tmp}/maze-linux.efi"
-
-    # Free up space on the FAT BEFORE writing the UKI. The UKI (~261 MiB) is a
-    # single large file; the FAT image was sized for the stock archiso layout
-    # (separate vmlinuz + initramfs + fallback + microcode) plus only a small
-    # slack margin. If we copy the UKI while the old kernel/initramfs are still
+    # Free up space on the FAT BEFORE writing the UKI(s). Each UKI (~115 MiB) is
+    # a single large file; the FAT image was sized for the stock archiso layout
+    # (separate vmlinuz + initramfs for both kernels + microcode) plus only a
+    # small slack margin. If we copy while the old kernels/initramfs are still
     # on the image, mcopy hits "Disk full". Delete everything we replace first,
     # then write the new files into the freed space.
     local d
@@ -662,6 +722,9 @@ _maze_sb_sign_esp() {
     mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/vmlinuz-linux" 2>/dev/null || true
     mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/initramfs-linux.img" 2>/dev/null || true
     mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/initramfs-linux-fallback.img" 2>/dev/null || true
+    mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/vmlinuz-linux-lts" 2>/dev/null || true
+    mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/initramfs-linux-lts.img" 2>/dev/null || true
+    mdel -i "${efibootimg}" "::/${install_dir}/boot/${arch}/initramfs-linux-lts-fallback.img" 2>/dev/null || true
     # External microcode images (if any) are now inside the UKI too.
     if (( need_external_ucodes )); then
         local uc
@@ -669,21 +732,45 @@ _maze_sb_sign_esp() {
             mdel -i "${efibootimg}" "::/${install_dir}/boot/${uc}" 2>/dev/null || true
         done
     fi
+    if [[ "${menu}" != 0 ]]; then
+        # systemd-boot now READS the loader directory: archiso's type #1 entries
+        # point at the loose kernels deleted above (and memtest is unsigned, so
+        # Secure Boot would refuse it) — they must not show up as broken entries.
+        mdeltree -i "${efibootimg}" "::/loader/entries" 2>/dev/null || true
+        mdel -i "${efibootimg}" "::/loader/loader.conf" 2>/dev/null || true
+        mdeltree -i "${efibootimg}" "::/boot/memtest86+" 2>/dev/null || true
+    fi
 
-    # Default loader = shim; second stage = signed UKI; + MokManager + cert.
+    # Default loader = shim; second stage = signed UKI (or systemd-boot with the
+    # menu); + MokManager + cert.
     mcopy -i "${efibootimg}" "${shim}"                   "::/EFI/BOOT/BOOT${arch_uc}.EFI"
     mcopy -i "${efibootimg}" "${tmp}/grub${arch_lc}.efi" "::/EFI/BOOT/grub${arch_lc}.efi"
     mcopy -i "${efibootimg}" "${mm}"                     "::/EFI/BOOT/mm${arch_lc}.efi"
     mcopy -i "${efibootimg}" "${MAZE_SB_CER}"            "::/MOK.cer"
+    if [[ "${menu}" != 0 ]]; then
+        mmd -i "${efibootimg}" "::/EFI/Linux" 2>/dev/null || true
+        local u
+        for u in "${ukis[@]}"; do
+            mcopy -i "${efibootimg}" "${u}" "::/EFI/Linux/$(basename "${u}")"
+        done
+        mcopy -i "${efibootimg}" "${tmp}/loader.conf" "::/loader/loader.conf"
+    fi
 
-    # Mirror the shim chain into the ISO 9660 tree (used when the ISO contents
-    # are copied onto a FAT partition by hand). The loose kernel already on the
-    # ISO9660 tree is left as-is: shim never reaches it (the UKI is the only
-    # thing the shim chainloads), so it does not need to be signed.
+    # Mirror the chain into the ISO 9660 tree (used when the ISO contents are
+    # copied onto a FAT partition by hand). The loose kernels already on the
+    # ISO9660 tree are left as-is: nothing in the chain loads them.
     install -m0644 "${shim}"                   "${isofs_dir}/EFI/BOOT/BOOT${arch_uc}.EFI"
     install -m0644 "${tmp}/grub${arch_lc}.efi" "${isofs_dir}/EFI/BOOT/grub${arch_lc}.efi"
     install -m0644 "${mm}"                     "${isofs_dir}/EFI/BOOT/mm${arch_lc}.efi"
     install -m0644 "${MAZE_SB_CER}"            "${isofs_dir}/MOK.cer"
+    if [[ "${menu}" != 0 ]]; then
+        install -d -m0755 "${isofs_dir}/EFI/Linux"
+        for u in "${ukis[@]}"; do
+            install -m0644 "${u}" "${isofs_dir}/EFI/Linux/$(basename "${u}")"
+        done
+        rm -rf "${isofs_dir}/loader/entries"
+        install -m0644 "${tmp}/loader.conf" "${isofs_dir}/loader/loader.conf"
+    fi
 
     rm -rf "${tmp}"
     _msg_info "Maze Secure Boot: Unified Kernel Image built and signed"
