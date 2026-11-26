@@ -56,7 +56,8 @@ done
 TMP="$(mktemp -d)"
 ESP=""
 ISO_MODE=0
-ESP_FILES=(EFI/BOOT/BOOTx64.EFI EFI/BOOT/grubx64.efi EFI/BOOT/mmx64.efi MOK.cer)
+ESP_FILES=(EFI/BOOT/BOOTx64.EFI EFI/BOOT/grubx64.efi EFI/BOOT/mmx64.efi MOK.cer
+           EFI/Linux/01-maze-lts.efi EFI/Linux/02-maze-linux.efi loader/loader.conf)
 if [[ -d "${TARGET}" ]]; then
     ESP="${TARGET}"
     hdr "Kaynak: ISO ağacı — ${TARGET}"
@@ -93,8 +94,27 @@ BOOTX="${ESP}/EFI/BOOT/BOOTx64.EFI"
 GRUB="${ESP}/EFI/BOOT/grubx64.efi"
 MM="${ESP}/EFI/BOOT/mmx64.efi"
 
-sec()   { objcopy -O binary --only-section="$2" "$1" /dev/stdout 2>/dev/null; }
+# objcopy writes through a temp file: with /dev/stdout as the output it failed
+# with "Permission denied" depending on what stdout was (a pipe, a terminal,
+# root or not) — the section then read as empty and a good UKI looked broken.
+sec()   { local _t; _t="$(mktemp -p "${TMP}")"
+          objcopy -O binary --only-section="$2" "$1" "${_t}" 2>/dev/null && cat "${_t}"; rm -f "${_t}"; }
 has()   { objdump -h "$1" 2>/dev/null | grep -qE "[[:space:]]$2[[:space:]]"; }
+cnt()   { objdump -h "$1" 2>/dev/null | grep -cE "[[:space:]]$2[[:space:]]"; }
+
+# İki düzen var (build.sh, MAZE_BOOT_MENU):
+#   menü (varsayılan): grubx64.efi = Maze anahtarıyla imzalı systemd-boot, çekirdekler
+#       EFI/Linux/01-maze-lts.efi (LTS + "safe graphics" profili) ve
+#       EFI/Linux/02-maze-linux.efi (en yeni çekirdek) UKI'leri;
+#   menüsüz (MAZE_BOOT_MENU=0): grubx64.efi doğrudan LTS UKI'si.
+# Aşağıdaki UKI kontrolleri UKI değişkenindeki dosyaya (LTS) yapılır.
+MENU=0
+UKI="${GRUB}"
+NEWEST="${ESP}/EFI/Linux/02-maze-linux.efi"
+if [[ -s "${GRUB}" ]] && ! has "${GRUB}" ".linux" && has "${GRUB}" ".sdmagic"; then
+    MENU=1
+    UKI="${ESP}/EFI/Linux/01-maze-lts.efi"
+fi
 
 # --- 1. ESP düzeni -------------------------------------------------------
 hdr "1. ESP düzeni"
@@ -109,6 +129,24 @@ fi
                     || bad "BOOTx64.EFI yok — firmware açacak bir şey bulamaz"
 [[ -s "${GRUB}"  ]] && ok "grubx64.efi var ($(du -h "${GRUB}" | cut -f1))" \
                     || bad "grubx64.efi yok — shim chainload edecek bir şey bulamaz"
+if (( MENU )); then
+    [[ -s "${UKI}" ]] && ok "EFI/Linux/01-maze-lts.efi var ($(du -h "${UKI}" | cut -f1)) — menünün varsayılanı" \
+                      || bad "EFI/Linux/01-maze-lts.efi yok — menünün varsayılan girişi açılmaz"
+    [[ -s "${NEWEST}" ]] && ok "EFI/Linux/02-maze-linux.efi var ($(du -h "${NEWEST}" | cut -f1)) — en yeni çekirdek girişi" \
+                         || bad "EFI/Linux/02-maze-linux.efi yok — menüde 'Newest kernel' girişi olmaz"
+    _lc="${ESP}/loader/loader.conf"
+    if [[ -s "${_lc}" ]]; then
+        grep -qE '^default[[:space:]]+01-maze-lts' "${_lc}" \
+            && ok "loader.conf: varsayılan giriş LTS" || bad "loader.conf: 'default 01-maze-lts*' yok — yanlış çekirdek açılabilir"
+        _to="$(awk '$1=="timeout"{print $2}' "${_lc}")"
+        [[ -n "${_to}" ]] && ok "loader.conf: menü ${_to} sn görünür, sonra kendiliğinden açılır" \
+                          || bad "loader.conf: timeout yok"
+        grep -qE '^editor[[:space:]]+no' "${_lc}" \
+            && ok "loader.conf: cmdline düzenleme kapalı" || bad "loader.conf: 'editor no' yok"
+    else
+        bad "loader/loader.conf yok — systemd-boot varsayılan girişi bilmez"
+    fi
+fi
 [[ -s "${MM}"    ]] && ok "mmx64.efi var (MokManager)" \
                     || bad "mmx64.efi yok — kullanıcı anahtarı enroll edemez"
 if [[ -s "${ESP}/MOK.cer" ]]; then ok "MOK.cer ESP kökünde"
@@ -123,7 +161,21 @@ if [[ -s "${BOOTX}" ]]; then
         ok "BOOTx64.EFI bir UKI değil (shim olması beklenen)"
     fi
 fi
-if [[ -s "${GRUB}" ]]; then
+if (( MENU )); then
+    ok "grubx64.efi systemd-boot (açılış menüsü; shim onu, o UKI'leri açar)"
+    for _u in "${UKI}" "${NEWEST}"; do
+        [[ -s "${_u}" ]] || continue
+        miss=""
+        for s in .linux .initrd .cmdline .osrel; do has "${_u}" "$s" || miss="${miss} $s"; done
+        if [[ -z "${miss}" ]]; then ok "$(basename "${_u}") geçerli bir UKI (.linux .initrd .cmdline .osrel)"
+        else bad "$(basename "${_u}") UKI değil — eksik bölüm:${miss}"; fi
+    done
+    if [[ -s "${UKI}" ]]; then
+        (( $(cnt "${UKI}" .profile) >= 2 && $(cnt "${UKI}" .cmdline) >= 2 )) \
+            && ok "01-maze-lts.efi iki profil taşıyor (normal + safe graphics)" \
+            || bad "01-maze-lts.efi'de 'Safe graphics (nomodeset)' profili yok"
+    fi
+elif [[ -s "${GRUB}" ]]; then
     miss=""
     for s in .linux .initrd .cmdline .osrel; do has "${GRUB}" "$s" || miss="${miss} $s"; done
     if [[ -z "${miss}" ]]; then ok "grubx64.efi geçerli bir UKI (.linux .initrd .cmdline .osrel)"
@@ -153,41 +205,45 @@ fi
 
 # --- 3. Kesilme testi ----------------------------------------------------
 hdr "3. Bütünlük"
-if [[ -s "${GRUB}" ]]; then
-    fsz=$(stat -c %s "${GRUB}"); maxend=0
+for _u in "${UKI}" $( (( MENU )) && echo "${NEWEST}"); do
+    [[ -s "${_u}" ]] || continue
+    fsz=$(stat -c %s "${_u}"); maxend=0
     while read -r _ _ size _ _ off _; do
         [[ "$size" =~ ^[0-9a-f]+$ && "$off" =~ ^[0-9a-f]+$ ]] || continue
         end=$(( 0x$off + 0x$size )); (( end > maxend )) && maxend=$end
-    done < <(objdump -h "${GRUB}" 2>/dev/null | sed -n 's/^ *\([0-9]\+\) \+\(\.[a-z]*\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\).*/\1 \2 \3 \4 \5 \6/p')
+    done < <(objdump -h "${_u}" 2>/dev/null | sed -n 's/^ *\([0-9]\+\) \+\(\.[a-z]*\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\) \+\([0-9a-f]\+\).*/\1 \2 \3 \4 \5 \6/p')
     if (( maxend > 0 && fsz >= maxend )); then
-        ok "grubx64.efi kesilmemiş (bölüm sonu ${maxend} ≤ dosya ${fsz})"
+        ok "$(basename "${_u}") kesilmemiş (bölüm sonu ${maxend} ≤ dosya ${fsz})"
     else
-        bad "grubx64.efi KESİLMİŞ — bölümler ${maxend} bayta gidiyor, dosya ${fsz}"
+        bad "$(basename "${_u}") KESİLMİŞ — bölümler ${maxend} bayta gidiyor, dosya ${fsz}"
     fi
-    lin=$(sec "${GRUB}" .linux  | wc -c)
-    ini=$(sec "${GRUB}" .initrd | wc -c)
+    lin=$(sec "${_u}" .linux  | wc -c)
+    ini=$(sec "${_u}" .initrd | wc -c)
     (( lin > 1000000 )) && ok "gömülü çekirdek makul ($(numfmt --to=iec "$lin"))" \
                         || bad "gömülü çekirdek çok küçük ($lin bayt)"
     (( ini > 1000000 )) && ok "gömülü initramfs makul ($(numfmt --to=iec "$ini"))" \
                         || bad "gömülü initramfs çok küçük ($ini bayt)"
-fi
+done
 
 # --- 4. Secure Boot imzası ----------------------------------------------
 hdr "4. Secure Boot imzası"
 if [[ ! -r "${CERT}" ]]; then
     bad "sertifika okunamadı: ${CERT}"
 else
-    if sbverify --cert "${CERT}" "${GRUB}" >/dev/null 2>&1; then
-        ok "grubx64.efi $(basename "${CERT}") ile imzalı"
-    else
-        bad "grubx64.efi imzasız veya imza sertifikayla eşleşmiyor — Secure Boot açıkken açılmaz"
-    fi
+    for _u in "${GRUB}" $( (( MENU )) && echo "${UKI} ${NEWEST}"); do
+        [[ -s "${_u}" ]] || continue
+        if sbverify --cert "${CERT}" "${_u}" >/dev/null 2>&1; then
+            ok "$(basename "${_u}") $(basename "${CERT}") ile imzalı"
+        else
+            bad "$(basename "${_u}") imzasız veya imza sertifikayla eşleşmiyor — Secure Boot açıkken açılmaz"
+        fi
+    done
 fi
 
 # --- 5. Gömülü cmdline ---------------------------------------------------
 hdr "5. Gömülü kernel cmdline"
-if [[ -s "${GRUB}" ]]; then
-    cmd="$(sec "${GRUB}" .cmdline | tr -d '\0')"
+if [[ -s "${UKI}" ]]; then
+    cmd="$(sec "${UKI}" .cmdline | tr -d '\0')"
     if [[ -z "${cmd}" ]]; then
         bad "cmdline boş — çekirdek canlı ortamı bulamaz"
     else
@@ -218,9 +274,15 @@ fi
 
 # --- 6. Gömülü çekirdek sürümü ------------------------------------------
 hdr "6. Gömülü çekirdek"
-if [[ -s "${GRUB}" ]]; then
-    kver="$(sec "${GRUB}" .uname | tr -d '\0' | tr -d '[:space:]')"
-    if [[ -n "${kver}" ]]; then ok "çekirdek ${kver}"
+if (( MENU )) && [[ -s "${NEWEST}" ]]; then
+    _nk="$(sec "${NEWEST}" .uname | tr -d '\0' | tr -d '[:space:]')"
+    [[ -n "${_nk}" && "${_nk}" != *-lts ]] && ok "en yeni çekirdek girişi: ${_nk}" \
+        || info "(en yeni çekirdek girişinin sürümü: ${_nk:-okunamadı})"
+fi
+if [[ -s "${UKI}" ]]; then
+    kver="$(sec "${UKI}" .uname | tr -d '\0' | tr -d '[:space:]')"
+    if [[ "${kver}" == *-lts ]]; then ok "çekirdek ${kver} (LTS)"
+    elif [[ -n "${kver}" ]]; then bad "çekirdek ${kver} — live medium linux-lts ile açılmalı (build.sh)"
     else info "(.uname bölümü yok — ukify sürümüne göre normal olabilir)"; fi
 fi
 
@@ -239,6 +301,21 @@ else
     [[ -d "${ESP}/EFI/systemd" ]] \
         && bad "ESP'de EFI/systemd/ duruyor — systemd-boot silinmemiş" \
         || ok "systemd-boot ESP'den kaldırılmış"
+fi
+
+if (( MENU )); then
+    if (( ISO_MODE )); then
+        if [[ -n "${esp_start}" ]] \
+           && mdir -i "${TARGET}@@$(( esp_start * ${esp_ssz:-512} ))" ::/loader/entries >/dev/null 2>&1; then
+            bad "ESP'de loader/entries duruyor — menüde silinmiş çekirdeklere giden bozuk girişler çıkar"
+        else
+            ok "ESP'de eski archiso menü girişleri yok"
+        fi
+    else
+        [[ -d "${ESP}/loader/entries" ]] \
+            && bad "loader/entries duruyor — menüde bozuk girişler çıkar" \
+            || ok "eski archiso menü girişleri yok"
+    fi
 fi
 
 # --- Sonuç ---------------------------------------------------------------

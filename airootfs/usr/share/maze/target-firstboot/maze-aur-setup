@@ -25,7 +25,6 @@ MAZE_REPO_PKGS=(
 # Maze desktop (the installer never installs it), so the fallback must not either.
 PKGS=(
     paru
-    upscayl-bin session-desktop-bin
     joplin-bin onlyoffice-bin
 )
 

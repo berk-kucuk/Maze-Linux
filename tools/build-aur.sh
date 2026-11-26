@@ -61,8 +61,6 @@ OPTIONAL=(
     # bridge feature shells out to it; it used to be an official package but is
     # AUR-only now, so without this the bridge option had nothing to run.
     obfs4proxy
-    upscayl-bin
-    session-desktop-bin
     joplin-bin
     # paru — AUR helper, shipped on the ISO so the installer does not have to
     # compile it (Rust) at install time. Built from source, never paru-bin: it
