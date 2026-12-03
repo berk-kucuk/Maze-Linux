@@ -164,6 +164,10 @@ sddm
 # sddm-kcm — the "Login Screen (SDDM)" module in KDE System Settings (lets the
 # user pick/configure the SDDM theme; was missing so Settings had no SDDM entry).
 sddm-kcm
+# plymouth-kcm — the "Boot Splash Screen" module in KDE System Settings: picks
+# the default Maze splash or one of its animated variants (maze-branding). The
+# UKI is rebuilt by maze-secureboot's maze-splash-sync.path when it changes.
+plymouth-kcm
 # Core KDE applications
 konsole
 # yakuake — stays installed for those who want it, but no longer autostarts:
