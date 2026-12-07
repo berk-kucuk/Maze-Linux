@@ -58,3 +58,6 @@ Thumbs.db
 /pkgbuilds/*/pkg/
 /pkgbuilds/*/*.rpm
 /pkgbuilds/*/*.log
+
+# --- Internal notes, audits, wiki drafts (kept locally, not published) ---
+/MD-Files/
