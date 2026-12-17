@@ -22,6 +22,13 @@
 # A failed build releases a tmpfs work directory (it is RAM); set
 # MAZE_KEEP_WORK=1 to keep it for inspection.
 #
+# Test builds: MAZE_STAGING=DIR puts the signed packages in DIR (the newest
+# version of each name; e.g. ../repo-tools/work after `maze-publish build`)
+# AHEAD of the published [mazelinux] repo, for this build only. That is how a
+# Maze package is tested in an ISO before it is published. The build says
+# loudly which packages came from there; without MAZE_STAGING nothing changes.
+#   sudo MAZE_STAGING=../repo-tools/work ./build.sh
+#
 set -euo pipefail
 
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -356,6 +363,8 @@ PATCHED_MKARCHISO=""
 # RAM-only plaintext copy of a passphrase-protected ISO signing key (see
 # prepare_secureboot); removed by _cleanup however the build ends.
 MAZE_SB_KEY_TMP=""
+# Temporary repo built from MAZE_STAGING (see the header); removed by _cleanup.
+MAZE_STAGE_REPO=""
 
 # A leftover .bak means a previous run died before its EXIT trap could restore the
 # file (e.g. the work disk went read-only mid-build). Stop here: the grep below
@@ -391,6 +400,7 @@ _cleanup() {
     local rc=$?
     restore_pacman_conf
     [[ -n "${PATCHED_MKARCHISO}" ]] && rm -f "${PATCHED_MKARCHISO}"
+    [[ -n "${MAZE_STAGE_REPO}" ]] && rm -rf "${MAZE_STAGE_REPO}"
     if [[ -n "${MAZE_SB_KEY_TMP}" ]]; then
         shred -u "${MAZE_SB_KEY_TMP}" 2>/dev/null || rm -f "${MAZE_SB_KEY_TMP}"
     fi
@@ -411,6 +421,65 @@ if grep -qE '^\s*Server\s*=\s*file://.*/localrepo' "${PACMAN_CONF}"; then
     cp -a "${PACMAN_CONF}" "${PACMAN_CONF}.bak"
     sed -i -E "s#^(\s*Server\s*=\s*file://).*/localrepo\s*#\1${PROFILE_DIR}/localrepo#" "${PACMAN_CONF}"
     echo "   maze-aur repo -> file://${PROFILE_DIR}/localrepo"
+fi
+
+# A local package rebuilt at the SAME version (MAZE_AUR_REBUILD=1, a soname
+# rebuild) has the same file name as the old build in the host's pacman cache,
+# which mkarchiso uses: pacman would take the stale cached file, and then fail
+# its checksum against [maze-aur] or — worse — pick it up unnoticed. Drop every
+# cached copy that differs from the file in ./localrepo.
+for _pkg in "${PROFILE_DIR}"/localrepo/*.pkg.tar.zst; do
+    [[ -f "${_pkg}" ]] || continue
+    _cached="/var/cache/pacman/pkg/${_pkg##*/}"
+    if [[ -f "${_cached}" ]] && ! cmp -s "${_pkg}" "${_cached}"; then
+        rm -f "${_cached}" "${_cached}.sig" \
+            && echo "   pacman cache: dropped stale ${_pkg##*/} (rebuilt locally)"
+    fi
+done
+
+# MAZE_STAGING: unpublished, signed test packages ahead of [mazelinux] (see the
+# header). Only the newest build of each package name in the directory is used,
+# and only with its .sig: the repo keeps SigLevel Required, so a test build is
+# held to the same signature check as a published one.
+if [[ -n "${MAZE_STAGING:-}" ]]; then
+    [[ -d "${MAZE_STAGING}" ]] || { echo "Error: MAZE_STAGING=${MAZE_STAGING} is not a directory." >&2; exit 1; }
+    MAZE_STAGE_REPO="$(mktemp -d /tmp/maze-staging.XXXXXX)"
+    declare -A _stage_ver=() _stage_file=()
+    for _pkg in "${MAZE_STAGING}"/*.pkg.tar.zst; do
+        [[ -f "${_pkg}" ]] || continue
+        _info="$(bsdtar -xOf "${_pkg}" .PKGINFO 2>/dev/null)" || continue
+        _n="$(sed -n 's/^pkgname = //p' <<<"${_info}")"
+        _v="$(sed -n 's/^pkgver = //p' <<<"${_info}")"
+        [[ -n "${_n}" && -n "${_v}" ]] || continue
+        if [[ -z "${_stage_ver[${_n}]:-}" ]] || (( $(vercmp "${_v}" "${_stage_ver[${_n}]}") > 0 )); then
+            _stage_ver[${_n}]="${_v}"; _stage_file[${_n}]="${_pkg}"
+        fi
+    done
+    (( ${#_stage_file[@]} )) || { echo "Error: no packages in MAZE_STAGING=${MAZE_STAGING}." >&2; exit 1; }
+    for _n in "${!_stage_file[@]}"; do
+        _pkg="${_stage_file[${_n}]}"
+        [[ -f "${_pkg}.sig" ]] || { echo "Error: ${_pkg} has no .sig (sign it: maze-publish build)." >&2; exit 1; }
+        cp "${_pkg}" "${_pkg}.sig" "${MAZE_STAGE_REPO}/"
+    done
+    repo-add -q "${MAZE_STAGE_REPO}/maze-staging.db.tar.gz" "${MAZE_STAGE_REPO}"/*.pkg.tar.zst \
+        || { echo "Error: repo-add failed for MAZE_STAGING." >&2; exit 1; }
+    [[ -f "${PACMAN_CONF}.bak" ]] || cp -a "${PACMAN_CONF}" "${PACMAN_CONF}.bak"
+    awk -v repo="${MAZE_STAGE_REPO}" '
+        /^\[mazelinux\]/ && !done {
+            print "[maze-staging]"; print "SigLevel = Required DatabaseOptional"
+            print "Server = file://" repo; print ""; done = 1
+        }
+        { print }' "${PACMAN_CONF}.bak" > "${PACMAN_CONF}.staging"
+    # Keep the localrepo path patch made above.
+    sed -i -E "s#^(\s*Server\s*=\s*file://).*/localrepo\s*#\1${PROFILE_DIR}/localrepo#" "${PACMAN_CONF}.staging"
+    mv -f "${PACMAN_CONF}.staging" "${PACMAN_CONF}"
+    echo
+    echo "   >> TEST BUILD — unpublished packages from ${MAZE_STAGING} come FIRST:"
+    for _n in $(printf '%s\n' "${!_stage_ver[@]}" | sort); do
+        echo "        ${_n} ${_stage_ver[${_n}]}"
+    done
+    echo "      Do not publish this ISO before these packages are in [mazelinux]."
+    echo
 fi
 
 # ---------------------------------------------------------------------------
@@ -519,7 +588,10 @@ prepare_secureboot() {
     # and file managers). archiso hardcodes "ARCHISO_EFI"; nothing boots off this
     # label (the live medium is found via archisosearchuuid), so it is safe to
     # rename. FAT labels are max 11 chars, uppercase.
-    sed -i 's/-n ARCHISO_EFI/-n MAZE_EFI/' "${PATCHED_MKARCHISO}"
+    # MAZE_USB, not the name of an installed system's boot partition
+    # (MAZE_SYSTEM): with the stick still plugged in, MokManager lists both, and
+    # the first-start key enrolment must pick the installed one.
+    sed -i 's/-n ARCHISO_EFI/-n MAZE_USB/' "${PATCHED_MKARCHISO}"
     # archiso reserves only 8 MiB of slack in the FAT image (_make_efibootimg).
     # That is enough for the stock shim+systemd-boot+kernel layout, but the UKI
     # is a single ~261 MiB PE binary that must be written contiguously after the

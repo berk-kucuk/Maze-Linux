@@ -25,7 +25,7 @@ MAZE_REPO_PKGS=(
 # Maze desktop (the installer never installs it), so the fallback must not either.
 PKGS=(
     paru
-    joplin-bin onlyoffice-bin
+    onlyoffice-bin
 )
 
 # Each is built only at the commit pinned in this file — the AUR clones the ISO

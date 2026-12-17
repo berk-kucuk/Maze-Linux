@@ -399,7 +399,6 @@ gamescope
 # ClientTransportPlugin line pointing at a missing binary and tor refused to
 # start at all. entropy-shield >= 4.1.3 also guards for it at runtime.
 obfs4proxy
-joplin-bin
 # paru — the AUR helper. Built from source against the same pacman/libalpm the
 # ISO ships (so no ABI mismatch), instead of being compiled at install time
 # (~3.5 min, Rust toolchain download, network-dependent). The installer's AUR
@@ -413,6 +412,11 @@ calamares
 # xhost — the maze-calamares launcher uses it to let root reach the live user's
 # XWayland server (official repo; NOT auto-pulled by calamares).
 xorg-xhost
+# kdialog — the installer's own dialogs: the preflight warning before Calamares
+# opens, and sb-enroll-notice (what the first boot's Secure Boot key screen
+# asks for). Not pulled in by plasma-meta; without it both fell back to stderr,
+# which nobody sees.
+kdialog
 # onlyoffice-bin is intentionally NOT shipped in the live ISO: it unpacks to
 # ~1.3 GB and bloats the image. It is still installed on the INSTALLED system by
 # deploy-to-target.sh (CURATED_AUR) / maze-aur-setup, built fresh from the AUR.

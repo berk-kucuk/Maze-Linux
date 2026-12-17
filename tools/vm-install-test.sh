@@ -91,6 +91,23 @@ tpm_args() {
             -tpmdev "emulator,id=tpm0,chardev=chrtpm" -device "tpm-crb,tpmdev=tpm0")
 }
 
+# Display. virtio-vga-gl + gtk,gl=on gives the guest 3D, but on an NVIDIA host
+# (msi: RTX 5060, nvidia-open) the GTK window stays black/frozen while Plasma
+# runs fine inside the guest (KSplash times out). Plain virtio-vga renders
+# through llvmpipe in the guest — slower, but it always shows. Force either
+# with MAZE_VM_GL=1 / MAZE_VM_GL=0.
+vm_display() {
+    local gl="${MAZE_VM_GL:-auto}"
+    if [[ "${gl}" == auto ]]; then
+        if grep -qiE '(vga|3d).*nvidia' <<<"$(lspci 2>/dev/null)"; then gl=0; else gl=1; fi
+    fi
+    if [[ "${gl}" == 1 ]]; then
+        QARGS+=(-device virtio-vga-gl -display "gtk,gl=on")
+    else
+        QARGS+=(-device virtio-vga -display gtk)
+    fi
+}
+
 qemu_common() {
     # -cpu host + KVM: the install compiles AUR packages and DKMS modules.
     # virtio disk/net, q35, the secboot OVMF: this is the strictest firmware
@@ -100,7 +117,6 @@ qemu_common() {
             -drive "if=pflash,format=raw,readonly=on,file=${CODE}"
             -drive "if=pflash,format=raw,file=${VARS}"
             -drive "file=${DISK},if=virtio,format=qcow2,discard=unmap"
-            -device virtio-vga-gl -display "gtk,gl=on"
             -device "virtio-net-pci,netdev=n0" -netdev "user,id=n0"
             -device qemu-xhci -device usb-tablet
             -audiodev "pa,id=a0" -device intel-hda -device "hda-output,audiodev=a0"
@@ -108,6 +124,7 @@ qemu_common() {
             -global "driver=cfi.pflash01,property=secure,value=on"
             -chardev "socket,path=${QGA_SOCK},server=on,wait=off,id=qga0"
             -device virtio-serial -device "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0")
+    vm_display
 }
 
 case "${1:-}" in

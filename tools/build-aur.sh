@@ -28,6 +28,13 @@ BUILDDIR="${ROOT}/aur"
 # 1000, should be 0" for EVERY package. Keep the chroot on the internal disk.
 # Override with MAZE_CHROOT=/some/path if you want it elsewhere.
 CHROOT="${MAZE_CHROOT:-${XDG_CACHE_HOME:-${HOME}/.cache}/maze-aur-chroot}"
+# Downloaded sources live under $HOME too, not next to the PKGBUILDs. AppArmor's
+# stock curl profile (apparmor 5.x, /etc/apparmor.d/curl) lets curl write only
+# below $HOME and /tmp, so makepkg's downloads into this checkout under
+# /run/media failed with "Failed to open the file ….part: Permission denied"
+# — every package whose source was not already there stayed at its old build.
+export SRCDEST="${MAZE_SRCDEST:-${XDG_CACHE_HOME:-${HOME}/.cache}/maze-aur-sources}"
+mkdir -p "${SRCDEST}"
 LOCALREPO="${ROOT}/localrepo"
 DBNAME="maze-aur"
 
@@ -61,7 +68,6 @@ OPTIONAL=(
     # bridge feature shells out to it; it used to be an official package but is
     # AUR-only now, so without this the bridge option had nothing to run.
     obfs4proxy
-    joplin-bin
     # paru — AUR helper, shipped on the ISO so the installer does not have to
     # compile it (Rust) at install time. Built from source, never paru-bin: it
     # links the libalpm of this build, which is the one the ISO ships. Rebuild
@@ -137,7 +143,11 @@ if [[ ! -d "${CHROOT}/root" ]]; then
     mkarchroot "${CHROOT}/root" base-devel "${CHROOT_EXTRA[@]}"
 else
     echo ">> Ensuring build tools in existing chroot"
-    arch-nspawn "${CHROOT}/root" pacman -Sy --needed --noconfirm "${CHROOT_EXTRA[@]}"
+    # -Syu, not -Sy: the chroot must match the repos the ISO installs from.
+    # A stale chroot links packages against libraries Arch has since replaced
+    # (calamares 3.4.3-2 was built on kpmcore 26.08 / libkpmcore.so.13; the ISO
+    # then shipped kpmcore 26.12 with .so.14 and the installer did not start).
+    arch-nspawn "${CHROOT}/root" pacman -Syu --needed --noconfirm "${CHROOT_EXTRA[@]}"
 fi
 
 # pkg_field <package-file> <Name|Version> — read a field from the package
@@ -187,11 +197,18 @@ built_files=()
 # presence (the old rule) froze every package at its first build: upstream
 # security fixes for the bundled Electron apps never reached the ISO. A local
 # copy that is newer than the AUR (a locally bumped pkgrel) is kept as is.
-# Delete ./localrepo to force a full rebuild.
+# MAZE_AUR_REBUILD=1 rebuilds every AUR package even at an unchanged version:
+# a package built against libraries Arch has since replaced (a soname bump) has
+# to be rebuilt although its own version did not move. In-tree packages are
+# kept (shim-signed's source is no longer downloadable; see its PKGBUILD).
 index_localrepo
 already=()
 for pkg in "${PACKAGES[@]}"; do
     [[ -n "${LOCAL_FILE[${pkg}]+x}" ]] || continue
+    if [[ "${MAZE_AUR_REBUILD:-0}" == 1 ]] && ! is_in_tree "${pkg}"; then
+        echo "   rebuilding: ${pkg} ${LOCAL_VER[${pkg}]} (MAZE_AUR_REBUILD=1)"
+        continue
+    fi
     aur_ver="$(srcinfo_version "$(src_dir "${pkg}")")"
     if [[ -n "${aur_ver}" ]] && (( $(vercmp "${aur_ver}" "${LOCAL_VER[${pkg}]}") > 0 )); then
         echo "   outdated: ${pkg} ${LOCAL_VER[${pkg}]} -> ${aur_ver} (rebuilding)"

@@ -2,5 +2,6 @@
 # <package> <commit>. Packages not listed are not built from the AUR at install time.
 calamares 167151beb537c06cb75c8dbfd409799ba308bb66
 obfs4proxy 0e030a5b7012751092bb267e8aad516fbaecbb0c
-onlyoffice-bin bccf5b407c9dfd64dd80a9b77405aa25184fbad5
-paru 675b2c0803072a523f2ea9f5a9372ec271b74f8d
+onlyoffice-bin 35b7d85bf49e5a89c089115b49c92ef8d6daea35
+paru f8bb12fcd306aef6a6a8f8790d63e729a76849c9
+yay a856562dc26bb1ea060e167983cd22ca6bcac9ec
