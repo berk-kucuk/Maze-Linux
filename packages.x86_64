@@ -297,6 +297,10 @@ maze-glovebox
 # maze-terminal — the default terminal (QTerminal fork with a paste guard, Tor
 # and incognito tabs). maze-meta >= 1.11.0 depends on it; Konsole stays above.
 maze-terminal
+# maze-wallpaper-collection — the wallpapers, split out of maze-branding in
+# 2.4.0. maze-branding depends on it; listed explicitly because the default
+# desktop, the lock screen and the login theme all use Maze-Dust from it.
+maze-wallpaper-collection
 # maze-installer is the live-ISO-only Calamares installer — deliberately NOT part
 # of maze-meta (it must never land on an installed desktop), so list it here.
 maze-installer
