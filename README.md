@@ -35,7 +35,7 @@ See `packages.x86_64` for the full list.
 | `airootfs/`        | Files overlaid onto the live root filesystem (live user, autologin, build hooks, skel). |
 | `efiboot/`         | systemd-boot entries for the live medium.                               |
 | `build.sh`         | Wrapper around `mkarchiso`: shim, signed UKI, Secure Boot signing.      |
-| `tools/`           | AUR builder, Secure Boot key generator, VM / QEMU test tooling.         |
+| `tools/`           | AUR builder, upstream version check (`check-upstream.sh`), Secure Boot key generator, VM / QEMU test tooling. |
 | `keys/secureboot/` | The **public** Maze ISO certificate (`Maze.crt` / `Maze.cer`). The private key is never committed. |
 | `MD-Files/`        | Design notes and runbooks.                                              |
 

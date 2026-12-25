@@ -117,6 +117,32 @@ if ! ls "${PROFILE_DIR}/localrepo/maze-aur.db".* >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
+# Pre-flight: are the outside packages that only WE update still current (shim,
+# calamares, paru, Mullvad Browser, ...)? See tools/check-upstream.sh. An old one
+# does not have to stop the build, but it must not go unnoticed.
+# MAZE_UPSTREAM_OK=1 builds without asking.
+# ---------------------------------------------------------------------------
+check_upstream() {
+    local rc=0 answer=""
+    # It downloads and unpacks things: not a job for root.
+    if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+        runuser -u "${SUDO_USER}" -- "${PROFILE_DIR}/tools/check-upstream.sh" || rc=$?
+    else
+        "${PROFILE_DIR}/tools/check-upstream.sh" || rc=$?
+    fi
+    [[ "${rc}" -eq 10 && "${MAZE_UPSTREAM_OK:-0}" != "1" ]] || return 0
+    if [[ -t 0 ]]; then
+        printf '   Build anyway? [y/N] '
+        read -r answer || true
+    fi
+    if [[ "${answer}" != [yYeE]* ]]; then
+        echo "Stopped: update them first, or set MAZE_UPSTREAM_OK=1." >&2
+        exit 1
+    fi
+}
+check_upstream
+
+# ---------------------------------------------------------------------------
 # Pre-flight: which repo each ./localrepo package really comes from.
 #
 # pacman resolves a name from the FIRST repo in pacman.conf that carries it,

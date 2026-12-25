@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 #
-# maze-aur-setup — Install the Maze applications on the installed system.
+# maze-aur-setup — install the applications the installer could not.
 #
-# Deployed by the installer and launched once on the new user's first desktop
-# login. Runs as the (non-root, sudo-capable) user. Maze's OWN applications come
+# A retry helper, run by hand: maze-installer copies it to /usr/local/bin and
+# names it in its log whenever it had to skip an application (no network, a
+# failed build). Nothing starts it by itself — the first-login autostart it once
+# had is gone. Runs as the (non-root, sudo-capable) user. Maze's OWN applications come
 # from the official [mazelinux] pacman repo (plain pacman -S); the third-party
 # apps are built with makepkg and installed with pacman -U (no AUR helper).
-# Removes its own autostart entry once finished. Requires an internet connection.
+# Once everything is in, it leaves a marker and does nothing when run again;
+# delete ~/.local/state/maze/aur-setup.done to force another pass. Requires an
+# internet connection.
 #
 set -uo pipefail
 
 # Maze's own applications — published in the [mazelinux] repo (configured in
 # /etc/pacman.conf), so they install with a plain pacman -S, not from the AUR.
-# Must match DEFAULT_MAZE_APPS in deploy-to-target.sh and maze-meta's depends.
+# Must match DEFAULT_MAZE_APPS in maze-installer (steps/00-setup.sh).
 # linux-chan-ai and sentinai are deliberately NOT here (both can send data to
 # Google Gemini); they stay one `pacman -S` away in [mazelinux].
 MAZE_REPO_PKGS=(
     entropy-shield qlam maze-guard hazedrop haze maze-ai maze-connect maze-cloak
+    maze-store
 )
 
 # Third-party apps that only exist on the AUR — built with makepkg. 'paru' is
@@ -58,12 +63,13 @@ retry() {
     done
 }
 
+# Older installs may still have the autostart entry; it is removed when found.
 AUTOSTART="${HOME}/.config/autostart/maze-aur-setup.desktop"
 MARKER="${HOME}/.local/state/maze/aur-setup.done"
 
 c_reset=$'\e[0m'; c_acc=$'\e[38;2;140;100;240m'; c_warn=$'\e[33m'; c_ok=$'\e[32m'
 
-printf '%s== Maze Linux — installing AUR applications ==%s\n\n' "${c_acc}" "${c_reset}"
+printf '%s== Maze Linux — installing missing applications ==%s\n\n' "${c_acc}" "${c_reset}"
 
 [[ "${EUID}" -eq 0 ]] && { echo "Run as your normal user, not root." >&2; exit 1; }
 [[ -f "${MARKER}" ]] && { echo "Already completed."; rm -f "${AUTOSTART}"; exit 0; }
